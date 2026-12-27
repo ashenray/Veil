@@ -1,0 +1,11 @@
+name: Feature Request
+description: Suggest an improvement for Veil (keeping it zero-permission and lightweight)
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Idea & Use Case / 功能想法与使用场景
+      placeholder: Describe what you'd like Veil to do.
+    validations:
+      required: true

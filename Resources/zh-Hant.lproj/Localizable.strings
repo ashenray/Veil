@@ -1,0 +1,48 @@
+/* Header */
+"quit.help" = "結束 Veil";
+
+/* Status & Actions */
+"status.collapsed" = "已收起 · 僅顯示常用圖示";
+"status.expanded" = "已展開 · 顯示全部圖示";
+"status.presentation" = "簡報淨屏中 · 已鎖定收起";
+"status.inverted" = "分隔線順序相反";
+"action.collapse" = "收起";
+"action.expand" = "展開";
+"status.tooltip.collapsed" = "左鍵或滾輪展開 · 右鍵開啟 Veil 設定";
+"status.tooltip.expanded" = "左鍵或滾輪收起 · 右鍵開啟 Veil 設定";
+"status.tooltip.presentation" = "簡報淨屏模式已開啟（⌃⌥H 恢復）· 右鍵開啟設定";
+"separator.tooltip" = "Veil 分界線：按住 ⌘ 將不常用圖示拖至左側，常用圖示留在右側";
+
+/* Partition Diagram */
+"zone.hidden" = "摺疊區（左側）";
+"zone.visible" = "常用區（右側）";
+"hint.drag" = "按住 ⌘ 拖動選單列圖示：常用圖示放在 ‹ 右側常駐顯示，不常用的拖至 │ 左側自動收起。";
+"hint.inverted" = "請按住 ⌘ 將細直線 │ 拖回 ‹ 左側，避免收起時誤藏右側常用圖示。";
+
+"presentation.title" = "簡報 / 錄影淨屏模式";
+"presentation.idle.sub" = "共享螢幕或錄影時強制鎖定乾淨狀態";
+"presentation.active.sub" = "已強制鎖定收起 · 淡化圖示 · 停用懸停誤展";
+
+/* Settings */
+"setting.autocollapse" = "自動收起";
+"auto.off" = "關閉";
+"setting.appswitch" = "切回工作視窗自動收起";
+"setting.icon" = "圖示樣式";
+"glyph.chevron" = "箭頭";
+"glyph.dot" = "圓點";
+"glyph.line" = "細線";
+"glyph.crescent" = "半月";
+"setting.hover" = "滑鼠懸停自動展開";
+"setting.external" = "外接大螢幕時自動展開";
+"display.external.on" = "目前已連接外接顯示器";
+"display.builtin.only" = "目前僅使用筆電內建螢幕";
+"setting.launch" = "登入時自動啟動 Veil";
+"update.label" = "軟體更新";
+"update.check" = "檢查更新";
+"update.checking" = "檢查中…";
+"update.uptodate" = "已是最新";
+"update.failed" = "檢查失敗";
+"update.download" = "升級 %@";
+"update.available.help" = "發現新版本 %@ — 點擊前往 GitHub 下載";
+"setting.sysmenubar" = "開啟系統選單列設定";
+"hint.footer" = "滾輪展開/收起 · 右鍵開啟設定";

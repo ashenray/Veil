@@ -1,0 +1,48 @@
+/* Header */
+"quit.help" = "退出 Veil";
+
+/* Status & Actions */
+"status.collapsed" = "已收起 · 仅显示常用图标";
+"status.expanded" = "已展开 · 显示全部图标";
+"status.presentation" = "演示净屏中 · 已锁定收起";
+"status.inverted" = "分隔线顺序反了";
+"action.collapse" = "收起";
+"action.expand" = "展开";
+"status.tooltip.collapsed" = "左键或滚轮展开 · 右键打开 Veil 设置";
+"status.tooltip.expanded" = "左键或滚轮收起 · 右键打开 Veil 设置";
+"status.tooltip.presentation" = "演示净屏模式已开启（⌃⌥H 恢复）· 右键打开设置";
+"separator.tooltip" = "Veil 分界线：按住 ⌘ 把不常用图标拖到左侧，常用图标留在右侧";
+
+/* Partition Diagram */
+"zone.hidden" = "折叠区（左侧）";
+"zone.visible" = "常用区（右侧）";
+"hint.drag" = "按住 ⌘ 拖动菜单栏图标：常用图标（如 Vesper）放在 ‹ 右侧始终显示，不常用的拖到 │ 左侧自动收起。";
+"hint.inverted" = "请按住 ⌘ 把细竖线 │ 拖回到 ‹ 的左侧，这样收起时不会误藏右侧常用图标。";
+
+"presentation.title" = "演示 / 录屏净屏模式";
+"presentation.idle.sub" = "共享屏幕或录屏时强制锁定干净状态";
+"presentation.active.sub" = "已强制锁定收起 · 隐淡图标 · 禁用悬停误展";
+
+/* Settings */
+"setting.autocollapse" = "自动收起";
+"auto.off" = "关闭";
+"setting.appswitch" = "切回工作窗口自动收起";
+"setting.icon" = "图标样式";
+"glyph.chevron" = "箭头";
+"glyph.dot" = "圆点";
+"glyph.line" = "细线";
+"glyph.crescent" = "半月";
+"setting.hover" = "鼠标悬停自动展开";
+"setting.external" = "接外接大屏时自动展开";
+"display.external.on" = "当前已连接外接显示器";
+"display.builtin.only" = "当前仅使用笔记本自带屏幕";
+"setting.launch" = "开机自动启动 Veil";
+"update.label" = "软件更新";
+"update.check" = "检查更新";
+"update.checking" = "检查中…";
+"update.uptodate" = "已是最新";
+"update.failed" = "检查失败";
+"update.download" = "升级 %@";
+"update.available.help" = "发现新版本 %@ — 点击前往 GitHub 下载";
+"setting.sysmenubar" = "打开系统菜单栏设置";
+"hint.footer" = "滚轮展开/收起 · 右键打开设置";

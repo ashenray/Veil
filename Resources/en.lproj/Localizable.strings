@@ -1,0 +1,48 @@
+/* Header */
+"quit.help" = "Quit Veil";
+
+/* Status & Actions */
+"status.collapsed" = "Veil Active · Favorites Only";
+"status.expanded" = "Expanded · All Icons Visible";
+"status.presentation" = "Presentation Mode · Locked Clean";
+"status.inverted" = "Divider Order Inverted";
+"action.collapse" = "Hide";
+"action.expand" = "Show";
+"status.tooltip.collapsed" = "Click or scroll to expand · Right-click for Veil settings";
+"status.tooltip.expanded" = "Click or scroll to hide · Right-click for Veil settings";
+"status.tooltip.presentation" = "Presentation Mode active (⌃⌥H to restore) · Right-click for settings";
+"separator.tooltip" = "Veil divider: ⌘-drag infrequent icons to the left, favorites to the right";
+
+/* Partition Diagram */
+"zone.hidden" = "Hidden (Left)";
+"zone.visible" = "Favorites (Right)";
+"hint.drag" = "Hold ⌘ and drag icons in the menu bar: place favorites to the right of ‹, infrequent ones to the left of │.";
+"hint.inverted" = "Hold ⌘ and drag the │ hairline divider back to the left of ‹ so your favorite icons stay visible.";
+
+"presentation.title" = "Clean Presentation Mode";
+"presentation.idle.sub" = "Lock menu bar clean for demos";
+"presentation.active.sub" = "Locked clean · Ghosted icon · Hover disabled";
+
+/* Settings */
+"setting.autocollapse" = "Auto-Hide";
+"auto.off" = "Off";
+"setting.appswitch" = "Hide When Returning to App";
+"setting.icon" = "Icon";
+"glyph.chevron" = "Chevron";
+"glyph.dot" = "Dot";
+"glyph.line" = "Line";
+"glyph.crescent" = "Crescent";
+"setting.hover" = "Hover Icon to Expand";
+"setting.external" = "Auto-Expand on External Display";
+"display.external.on" = "External display detected";
+"display.builtin.only" = "Built-in notched display only";
+"setting.launch" = "Launch Veil at Login";
+"update.label" = "Updates";
+"update.check" = "Check";
+"update.checking" = "Checking…";
+"update.uptodate" = "Up to date";
+"update.failed" = "Unable to check";
+"update.download" = "Update %@";
+"update.available.help" = "New version %@ available — Click to download on GitHub";
+"setting.sysmenubar" = "System Menu Bar Settings";
+"hint.footer" = "Scroll icon toggle · Right-click settings";

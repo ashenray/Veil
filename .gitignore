@@ -1,0 +1,6 @@
+.DS_Store
+.build_tmp/
+Veil.app/
+dist/
+*.dmg
+*.zip

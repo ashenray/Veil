@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a menu bar layout, macOS compatibility, or UI issue in Veil
+labels: ["bug"]
+body:
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS & Veil Version / 系统与 Veil 版本
+      placeholder: "e.g. macOS 26.6.2 (MacBook Pro 14\") · Veil v1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: display_setup
+    attributes:
+      label: Display Setup / 屏幕环境
+      options:
+        - Built-in notched MacBook screen only
+        - MacBook + External Display
+        - Desktop Mac (iMac / Mac mini / Studio)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述与复现步骤
+      placeholder: Describe the issue clearly.
+    validations:
+      required: true
