@@ -53,7 +53,7 @@
 brew install --cask --no-quarantine ashenray/tap/veil
 ```
 
-### Manual Download (`Veil-v1.0.0-macOS-Universal.dmg`)
+### Manual Download (`Veil-v*-macOS-Universal.dmg`)
 - Download from [**GitHub Releases**](https://github.com/ashenray/Veil/releases/latest) (Universal Binary for Apple Silicon M1–M4 & Intel, macOS 12+).
 - Open the `.dmg` and drag **Veil.app** into **Applications**.
 - **First launch (unsigned open-source build — macOS 15+ Gatekeeper)**:

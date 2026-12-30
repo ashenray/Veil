@@ -132,18 +132,25 @@ final class VeilController: ObservableObject {
     private var hoverWorkItem: DispatchWorkItem?
     private var screenObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
+    private var systemWakeObserver: NSObjectProtocol?
     private var appActivateObserver: NSObjectProtocol?
     private var isPopoverOpen: Bool = false
     private var stateBeforePresentationWasCollapsed: Bool = false
     private var lastUserExpandAt: Date = .distantPast
+    private var expandVerifyWorkItem: DispatchWorkItem?
 
     var onTogglePopoverRequested: (() -> Void)?
+    var onSeparatorRecreated: ((NSStatusItem) -> Void)?
 
-    // Verified on macOS 26.6.2 Tahoe: AppKit caps length safely (~5016pt),
-    // cleanly pushing everything left of separatorItem off-screen without moving toggleItem.
-    private let collapsedSeparatorLength: CGFloat = 10_000
-    private let expandedSeparatorLength: CGFloat = 14
-    private let toggleItemLength: CGFloat = 24
+    // Bounded dynamically to the widest connected display (+240pt) instead of 10,000pt so macOS 26
+    // Control Center never hits its ~5016pt internal clamp or gets stuck after sleep / unplug.
+    private let expandedSeparatorLength: CGFloat = 12
+    private let toggleItemLength: CGFloat = 14
+
+    private var collapsedSeparatorLength: CGFloat {
+        let widest = NSScreen.screens.map { $0.frame.width }.max() ?? 1728
+        return min(3840, max(1800, widest + 240))
+    }
 
     init(headlessPreview: Bool = false) {
         loadPreferences()
@@ -349,7 +356,11 @@ final class VeilController: ObservableObject {
                 separatorItem?.length = collapsedSeparatorLength
             } else {
                 isCollapsed = false
+                separatorItem?.isVisible = true
                 separatorItem?.length = expandedSeparatorLength
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+                    self?.recoverSeparatorIfStuck(allowRecreate: false)
+                }
                 scheduleAutoCollapseIfNeeded()
             }
             updateStatusBarVisuals()
@@ -394,6 +405,8 @@ final class VeilController: ObservableObject {
         }
 
         isCollapsed = true
+        expandVerifyWorkItem?.cancel()
+        separatorItem?.isVisible = true
         separatorItem?.length = collapsedSeparatorLength
         updateStatusBarVisuals()
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
@@ -407,24 +420,76 @@ final class VeilController: ObservableObject {
         autoCollapseTimer?.invalidate()
         appSwitchCollapseWorkItem?.cancel()
         hoverWorkItem?.cancel()
+        expandVerifyWorkItem?.cancel()
 
         isCollapsed = false
         if userInitiated {
             lastUserExpandAt = Date()
         }
+        separatorItem?.isVisible = true
         separatorItem?.length = expandedSeparatorLength
         updateStatusBarVisuals()
+        separatorItem?.button?.needsLayout = true
+        separatorItem?.button?.needsDisplay = true
 
         if userInitiated {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self = self else { return }
+        // Self-healing verification for macOS 26 Tahoe Control Center:
+        // After display unplug or sleep/wake, Control Center can occasionally drop an in-place
+        // NSStatusItem.length shrink from a wide spacer, leaving the left side blank even though
+        // the toggle glyph flipped. Detect stuck width/offscreen frame and force a clean relayout.
+        let verify = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isCollapsed else { return }
+            self.recoverSeparatorIfStuck(allowRecreate: false)
             self.checkItemOrder()
             self.refreshZoneCounts()
             if userInitiated {
                 self.scheduleAutoCollapseIfNeeded()
+            }
+        }
+        expandVerifyWorkItem = verify
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: verify)
+    }
+
+    /// Detects if macOS Control Center left `separatorItem` stuck wide or off-screen after expand,
+    /// and recovers via `isVisible` cycling (and full status-item recreation as a final fallback).
+    private func recoverSeparatorIfStuck(allowRecreate: Bool) {
+        guard !isCollapsed else { return }
+        let sFrame = separatorItem?.button?.window?.frame ?? .zero
+        let tFrame = toggleItem?.button?.window?.frame ?? .zero
+        let widthStuck = sFrame.width > 60.0 || sFrame.width <= 0.5
+        let farOffscreen = tFrame.width > 0 && abs(sFrame.maxX - tFrame.minX) > 400.0
+        guard widthStuck || farOffscreen else { return }
+
+        if !allowRecreate {
+            // Stage 1: Cycle isVisible so Control Center tears down and re-lays out the slot at 12pt
+            separatorItem?.isVisible = false
+            separatorItem?.length = expandedSeparatorLength
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                guard let self = self, !self.isCollapsed else { return }
+                self.separatorItem?.length = self.expandedSeparatorLength
+                self.separatorItem?.isVisible = true
+                self.updateStatusBarVisuals()
+                self.separatorItem?.button?.needsLayout = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
+                    self?.recoverSeparatorIfStuck(allowRecreate: true)
+                }
+            }
+        } else {
+            // Stage 2: Recreate separatorItem preserving its autosaveName slot
+            if let old = separatorItem {
+                NSStatusBar.system.removeStatusItem(old)
+            }
+            let fresh = NSStatusBar.system.statusItem(withLength: expandedSeparatorLength)
+            fresh.autosaveName = "com.ashenray.veil.separator"
+            separatorItem = fresh
+            updateStatusBarVisuals()
+            onSeparatorRecreated?(fresh)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.checkItemOrder()
+                self?.refreshZoneCounts()
             }
         }
     }
@@ -498,6 +563,16 @@ final class VeilController: ObservableObject {
             }
         }
 
+        systemWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                self?.evaluateDisplayAwareState(force: false)
+            }
+        }
+
         // Zero-permission auto-collapse when switching back to a work window!
         appActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -548,6 +623,17 @@ final class VeilController: ObservableObject {
     private func evaluateDisplayAwareState(force: Bool) {
         let prevExternal = isExternalDisplayConnected
         refreshDisplayPresence()
+
+        // Always reconcile separator length for the current screen geometry after wake / unplug,
+        // even when expandOnExternalDisplay is disabled!
+        if isCollapsed {
+            separatorItem?.isVisible = true
+            separatorItem?.length = collapsedSeparatorLength
+        } else {
+            separatorItem?.length = expandedSeparatorLength
+            recoverSeparatorIfStuck(allowRecreate: false)
+        }
+        updateStatusBarVisuals()
         refreshZoneCounts()
 
         guard !isPresentationMode else { return }
@@ -629,6 +715,11 @@ final class VeilController: ObservableObject {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             wakeObserver = nil
         }
+        if let obs = systemWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            systemWakeObserver = nil
+        }
+        expandVerifyWorkItem?.cancel()
         if let obs = appActivateObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             appActivateObserver = nil

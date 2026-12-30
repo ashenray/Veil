@@ -686,13 +686,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         // Right-clicking or scrolling the hairline separator also works seamlessly
-        if let sepBtn = controller.separatorItem.button {
-            let sepOverlay = VeilStatusOverlayView(frame: sepBtn.bounds)
-            sepOverlay.autoresizingMask = [.width, .height]
-            sepOverlay.onLeftClick = { [weak self] in self?.controller.toggle() }
-            sepOverlay.onRightClick = { [weak self] in self?.togglePopover() }
-            sepOverlay.onScrollToggle = { [weak self] expand in self?.controller.handleScroll(expand: expand) }
-            sepBtn.addSubview(sepOverlay)
+        attachSeparatorOverlay(to: controller.separatorItem)
+        controller.onSeparatorRecreated = { [weak self] item in
+            self?.attachSeparatorOverlay(to: item)
         }
 
         hostingController = NSHostingController(rootView: VeilPopoverView(controller: controller, updater: updater))
@@ -724,6 +720,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self?.controller.markOnboardingSeen()
             }
         }
+    }
+
+    private func attachSeparatorOverlay(to item: NSStatusItem?) {
+        guard let sepBtn = item?.button else { return }
+        let sepOverlay = VeilStatusOverlayView(frame: sepBtn.bounds)
+        sepOverlay.autoresizingMask = [.width, .height]
+        sepOverlay.onLeftClick = { [weak self] in self?.controller.toggle() }
+        sepOverlay.onRightClick = { [weak self] in self?.togglePopover() }
+        sepOverlay.onScrollToggle = { [weak self] expand in self?.controller.handleScroll(expand: expand) }
+        sepBtn.addSubview(sepOverlay)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
