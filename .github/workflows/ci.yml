@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-macos:
+    name: Build & Verify macOS (Universal)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Validate Info.plist & Localizable.strings
+        run: |
+          plutil -lint Info.plist Resources/*/Localizable.strings
+          python3 - <<'PY'
+          import re
+          def keys(path):
+              txt = open(path, encoding="utf-8").read()
+              return sorted(re.findall(r'^"([^"]+)"\s*=', txt, re.M))
+          en = keys("Resources/en.lproj/Localizable.strings")
+          zh = keys("Resources/zh-Hans.lproj/Localizable.strings")
+          tw = keys("Resources/zh-Hant.lproj/Localizable.strings")
+          assert len(en) > 0, "Empty en.lproj"
+          assert en == zh, f"en vs zh-Hans mismatch: {set(en) ^ set(zh)}"
+          assert en == tw, f"en vs zh-Hant mismatch: {set(en) ^ set(tw)}"
+          print(f"Localization parity OK: {len(en)} keys across en / zh-Hans / zh-Hant")
+          PY
+
+      - name: Build Universal Binary & Verify Signature
+        run: |
+          chmod +x build.sh
+          ./build.sh
+          codesign --verify --deep --strict Veil.app
+          xcrun lipo -info Veil.app/Contents/MacOS/Veil
+
+      - name: Run Swift Unit Tests (SemVer & Enums)
+        run: |
+          cat <<'SWIFT' > /tmp/veil_ci_tests.swift
+          import Foundation
+
+          @main
+          struct VeilCITests {
+              static func main() {
+                  precondition(UpdateChecker.isVersion("1.0.2", newerThan: "1.0.1"))
+                  precondition(!UpdateChecker.isVersion("1.0.2", newerThan: "1.0.2"))
+                  precondition(!UpdateChecker.isVersion("1.0.1", newerThan: "1.0.2"))
+                  precondition(VeilGlyphStyle.chevron.symbolName(isCollapsed: true) == "chevron.left")
+                  precondition(VeilGlyphStyle.chevron.symbolName(isCollapsed: false) == "chevron.right")
+                  print("VEIL_UNIT_TESTS_PASSED")
+              }
+          }
+          SWIFT
+          swiftc -O -parse-as-library \
+            Sources/Localization.swift \
+            Sources/VeilController.swift \
+            Sources/UpdateChecker.swift \
+            /tmp/veil_ci_tests.swift \
+            -framework Foundation -framework AppKit -framework CoreGraphics \
+            -o /tmp/veil_ci_tests
+          /tmp/veil_ci_tests
