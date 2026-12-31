@@ -16,7 +16,7 @@
 /* Partition Diagram */
 "zone.hidden" = "折叠区（左侧）";
 "zone.visible" = "常用区（右侧）";
-"hint.drag" = "按住 ⌘ 拖动菜单栏图标：常用图标（如 Vesper）放在 ‹ 右侧始终显示，不常用的拖到 │ 左侧自动收起。";
+"hint.drag" = "按住 ⌘ 拖动菜单栏图标：常用图标放在 ‹ 右侧始终显示，不常用的拖到 │ 左侧自动收起。";
 "hint.inverted" = "请按住 ⌘ 把细竖线 │ 拖回到 ‹ 的左侧，这样收起时不会误藏右侧常用图标。";
 
 "presentation.title" = "演示 / 录屏净屏模式";

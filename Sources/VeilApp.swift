@@ -56,12 +56,39 @@ private struct HeaderIconButton: View {
     }
 }
 
+// MARK: - Conditional Tooltip Helper
+private extension View {
+    @ViewBuilder
+    func optionalHelp(_ text: String?) -> some View {
+        if let text = text, !text.isEmpty {
+            self.help(text)
+        } else {
+            self
+        }
+    }
+}
+
 // MARK: - Recessed Segmented Track
 private struct SegmentedTrack<Item: Identifiable>: View {
     let items: [Item]
     let selectedID: Item.ID
     let label: (Item) -> String
+    let itemDescription: ((Item) -> String)?
     let onSelect: (Item) -> Void
+
+    init(
+        items: [Item],
+        selectedID: Item.ID,
+        label: @escaping (Item) -> String,
+        itemDescription: ((Item) -> String)? = nil,
+        onSelect: @escaping (Item) -> Void
+    ) {
+        self.items = items
+        self.selectedID = selectedID
+        self.label = label
+        self.itemDescription = itemDescription
+        self.onSelect = onSelect
+    }
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredID: Item.ID? = nil
@@ -72,6 +99,7 @@ private struct SegmentedTrack<Item: Identifiable>: View {
             ForEach(items) { item in
                 let isSelected = selectedID == item.id
                 let isHovered = hoveredID == item.id && !isSelected
+                let description = itemDescription?(item)
                 Button(action: { onSelect(item) }) {
                     Text(label(item))
                         .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium, design: .rounded))
@@ -101,6 +129,8 @@ private struct SegmentedTrack<Item: Identifiable>: View {
                         .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Text(description ?? label(item)))
+                .optionalHelp(description)
                 .onHover { h in
                     hoveredID = h ? item.id : (hoveredID == item.id ? nil : hoveredID)
                 }
@@ -155,7 +185,7 @@ struct VeilPopoverView: View {
     }
 
     private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.2"
     }
 
     var body: some View {
@@ -240,7 +270,7 @@ struct VeilPopoverView: View {
                     Spacer()
                     Button(action: { controller.toggle() }) {
                         HStack(spacing: 4) {
-                            Image(systemName: controller.isCollapsed ? "chevron.right" : "chevron.left")
+                            Image(systemName: controller.isCollapsed ? "chevron.left" : "chevron.right")
                                 .font(.system(size: 9.5, weight: .semibold))
                             Text(controller.isCollapsed ? L("action.expand") : L("action.collapse"))
                                 .font(.system(size: 10.5, weight: .semibold))
@@ -417,7 +447,8 @@ struct VeilPopoverView: View {
                     SegmentedTrack(
                         items: VeilGlyphStyle.allCases,
                         selectedID: controller.glyphStyle.id,
-                        label: { $0.previewGlyph }
+                        label: { $0.previewGlyph },
+                        itemDescription: { L($0.labelKey) }
                     ) { style in
                         controller.glyphStyle = style
                     }
@@ -449,21 +480,23 @@ struct VeilPopoverView: View {
                         .controlSize(.mini)
                 }
 
-                // Display-Aware Auto-Expand on External Monitor
-                HStack {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(L("setting.external"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.primary.opacity(0.9))
-                        Text(controller.isExternalDisplayConnected ? L("display.external.on") : L("display.builtin.only"))
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.tertiary)
+                // Display-Aware Auto-Expand on External Monitor (only applicable on Macs with a built-in display)
+                if controller.hasBuiltInDisplay {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(L("setting.external"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.9))
+                            Text(controller.isExternalDisplayConnected ? L("display.external.on") : L("display.builtin.only"))
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $controller.expandOnExternalDisplay)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
                     }
-                    Spacer()
-                    Toggle("", isOn: $controller.expandOnExternalDisplay)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
                 }
 
                 // Launch at Login
@@ -622,6 +655,10 @@ final class VeilStatusOverlayView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) {
+            super.mouseDown(with: event)
+            return
+        }
         if event.modifierFlags.contains(.control) {
             onRightClick?()
         } else {
@@ -642,6 +679,18 @@ final class VeilStatusOverlayView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        // Ignore trackpad inertia / momentum coasting so a single flick never double-toggles
+        if event.momentumPhase != [] {
+            scrollAccumulator = 0
+            return
+        }
+        if event.phase.contains(.began) || event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+            scrollAccumulator = 0
+            if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+                return
+            }
+        }
+
         let primary = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
             ? event.scrollingDeltaY
             : event.scrollingDeltaX
@@ -666,6 +715,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var popoverLastClosedAt: Date = .distantPast
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single-instance guard: exit cleanly if another Veil instance is already running
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let currentPID = ProcessInfo.processInfo.processIdentifier
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != currentPID && !$0.isTerminated }
+            if !others.isEmpty {
+                NSApp.terminate(nil)
+                return
+            }
+        }
+
         NSApp.setActivationPolicy(.accessory)
 
         controller = VeilController()

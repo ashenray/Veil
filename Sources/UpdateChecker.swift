@@ -39,7 +39,7 @@ final class UpdateChecker: ObservableObject {
     init(currentVersion: String? = nil) {
         self.currentVersion = currentVersion
             ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-            ?? "1.0.0"
+            ?? "1.0.2"
 
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 12

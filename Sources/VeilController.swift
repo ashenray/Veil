@@ -58,9 +58,12 @@ enum AutoCollapseOption: Int, CaseIterable, Identifiable {
 /// Core menu bar controller for Veil.
 /// Uses two standard AppKit NSStatusItems (zero Screen Recording, zero Accessibility permissions):
 /// - `toggleItem` (right): always visible toggle button separating favorites (right) from hidden icons (left)
-/// - `separatorItem` (left): expands to 10,000pt when collapsed (hiding all icons to its left),
-///   shrinks to a subtle hairline divider when expanded so users can easily ⌘-drag icons between zones.
+/// - `separatorItem` (left): expands dynamically to cover the widest display (1800–3840pt) when collapsed
+///   (hiding all icons to its left without hitting macOS 26 Control Center's ~5016pt clamp),
+///   and shrinks to a subtle hairline divider when expanded so users can easily ⌘-drag icons between zones.
 final class VeilController: ObservableObject {
+    private static let canonicalAppExecutablePath = "/Applications/Veil.app/Contents/MacOS/Veil"
+
     private let defaults = UserDefaults.standard
     private let kAutoCollapse = "veil.autoCollapseSeconds"
     private let kCollapseOnAppSwitch = "veil.collapseOnAppSwitch"
@@ -78,10 +81,22 @@ final class VeilController: ObservableObject {
     @Published private(set) var isCollapsed: Bool = false
     @Published private(set) var isPresentationMode: Bool = false
     @Published private(set) var isOrderInverted: Bool = false
+    @Published private(set) var hasBuiltInDisplay: Bool = false
     @Published private(set) var isExternalDisplayConnected: Bool = false
     @Published private(set) var hiddenZoneCount: Int = 0
     @Published private(set) var visibleZoneCount: Int = 0
     @Published var launchAtLogin: Bool = false
+
+    /// True only when a Mac with a built-in display (e.g. MacBook / iMac) is attached to an external display.
+    /// Desktop Macs (Mac mini / Mac Studio / Mac Pro) have `hasBuiltInDisplay == false`, so their primary
+    /// external monitor never pauses Auto-Hide or App-Switch Auto-Hide.
+    var isDockedOnExternalDisplay: Bool {
+        hasBuiltInDisplay && isExternalDisplayConnected
+    }
+
+    private var shouldPauseAutoHideForExternalDisplay: Bool {
+        expandOnExternalDisplay && isDockedOnExternalDisplay
+    }
 
     @Published var autoCollapse: AutoCollapseOption = .sec10 {
         didSet {
@@ -130,6 +145,8 @@ final class VeilController: ObservableObject {
     private var autoCollapseTimer: Timer?
     private var appSwitchCollapseWorkItem: DispatchWorkItem?
     private var hoverWorkItem: DispatchWorkItem?
+    private var startupWorkItem: DispatchWorkItem?
+    private var reconcileWorkItem: DispatchWorkItem?
     private var screenObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var systemWakeObserver: NSObjectProtocol?
@@ -138,6 +155,11 @@ final class VeilController: ObservableObject {
     private var stateBeforePresentationWasCollapsed: Bool = false
     private var lastUserExpandAt: Date = .distantPast
     private var expandVerifyWorkItem: DispatchWorkItem?
+    private var recoveryStage1WorkItem: DispatchWorkItem?
+    private var recoveryStage2WorkItem: DispatchWorkItem?
+    private var recoveryPostRecreateWorkItem: DispatchWorkItem?
+    private var collapseRefreshWorkItem: DispatchWorkItem?
+    private var wakeCollapsedVerifyWorkItem: DispatchWorkItem?
 
     var onTogglePopoverRequested: (() -> Void)?
     var onSeparatorRecreated: ((NSStatusItem) -> Void)?
@@ -157,23 +179,29 @@ final class VeilController: ObservableObject {
         launchAtLogin = FileManager.default.fileExists(atPath: launchAgentURL.path)
         if headlessPreview {
             isInitialized = true
+            hasBuiltInDisplay = true
             isExternalDisplayConnected = true
             isCollapsed = true
             return
         }
+        if launchAtLogin {
+            healLaunchAgentIfNeeded()
+        }
+        refreshDisplayPresence()
         setupStatusItems()
         isInitialized = true
         observeScreenAndWakeChanges()
-        refreshZoneCounts()
 
         // Wait briefly for WindowServer to lay out both items before checking order / applying initial state
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+        let startup = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.refreshDisplayPresence()
             self.checkItemOrder()
-            self.refreshZoneCounts()
+            if self.isPopoverOpen {
+                self.refreshZoneCounts()
+            }
 
-            if self.expandOnExternalDisplay && self.isExternalDisplayConnected {
+            if self.shouldPauseAutoHideForExternalDisplay {
                 self.expand(userInitiated: false)
             } else if self.defaults.bool(forKey: self.kHasSeenOnboarding) {
                 self.collapse()
@@ -182,6 +210,8 @@ final class VeilController: ObservableObject {
                 self.expand(userInitiated: false)
             }
         }
+        startupWorkItem = startup
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: startup)
     }
 
     deinit {
@@ -289,15 +319,43 @@ final class VeilController: ObservableObject {
         return img
     }
 
+    private func areOnSameScreen(_ a: NSWindow, _ b: NSWindow) -> Bool {
+        guard let sa = a.screen, let sb = b.screen else { return false }
+        return sa == sb || sa.frame == sb.frame
+    }
+
+    private func cancelRecoveryWorkItems() {
+        expandVerifyWorkItem?.cancel()
+        expandVerifyWorkItem = nil
+        recoveryStage1WorkItem?.cancel()
+        recoveryStage1WorkItem = nil
+        recoveryStage2WorkItem?.cancel()
+        recoveryStage2WorkItem = nil
+        recoveryPostRecreateWorkItem?.cancel()
+        recoveryPostRecreateWorkItem = nil
+        collapseRefreshWorkItem?.cancel()
+        collapseRefreshWorkItem = nil
+        wakeCollapsedVerifyWorkItem?.cancel()
+        wakeCollapsedVerifyWorkItem = nil
+    }
+
     /// Checks whether `separatorItem` is safely positioned to the LEFT of `toggleItem`.
     /// Prevents the classic menu-bar-hider bug of swallowing right-side favorite icons!
     @discardableResult
     func checkItemOrder() -> Bool {
-        guard let tFrame = toggleItem?.button?.window?.frame,
-              let sFrame = separatorItem?.button?.window?.frame,
-              tFrame.width > 0, sFrame.width > 0 else {
+        guard let toggleWindow = toggleItem?.button?.window,
+              let sepWindow = separatorItem?.button?.window else {
             isOrderInverted = false
             return true
+        }
+        let tFrame = toggleWindow.frame
+        let sFrame = sepWindow.frame
+        guard tFrame.width > 0, sFrame.width > 0 else {
+            isOrderInverted = false
+            return true
+        }
+        guard areOnSameScreen(sepWindow, toggleWindow) else {
+            return !isOrderInverted
         }
 
         // Only evaluate inversion while expanded (while collapsed, separator is intentionally huge & off-screen left)
@@ -314,9 +372,8 @@ final class VeilController: ObservableObject {
     func toggle() {
         markOnboardingSeen()
         if isPresentationMode {
-            // Leaving Presentation Mode gently restores expanded icons
-            setPresentationMode(false)
-            expand(userInitiated: true)
+            // Leaving Presentation Mode via toggle gently restores expanded icons in one pass
+            setPresentationMode(false, forceExpandOnExit: true)
             return
         }
         if isCollapsed {
@@ -330,7 +387,7 @@ final class VeilController: ObservableObject {
         setPresentationMode(!isPresentationMode)
     }
 
-    func setPresentationMode(_ enable: Bool) {
+    func setPresentationMode(_ enable: Bool, forceExpandOnExit: Bool = false) {
         markOnboardingSeen()
         if enable {
             if !isPresentationMode {
@@ -345,26 +402,36 @@ final class VeilController: ObservableObject {
             autoCollapseTimer?.invalidate()
             appSwitchCollapseWorkItem?.cancel()
             hoverWorkItem?.cancel()
+            cancelRecoveryWorkItems()
             isCollapsed = true
+            separatorItem?.isVisible = true
             separatorItem?.length = collapsedSeparatorLength
             updateStatusBarVisuals()
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .default)
         } else {
             isPresentationMode = false
-            if stateBeforePresentationWasCollapsed && !(expandOnExternalDisplay && isExternalDisplayConnected) {
+            cancelRecoveryWorkItems()
+            let shouldRestoreCollapsed = !forceExpandOnExit
+                && stateBeforePresentationWasCollapsed
+                && !shouldPauseAutoHideForExternalDisplay
+            if shouldRestoreCollapsed {
                 isCollapsed = true
-                separatorItem?.length = collapsedSeparatorLength
-            } else {
-                isCollapsed = false
                 separatorItem?.isVisible = true
-                separatorItem?.length = expandedSeparatorLength
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
-                    self?.recoverSeparatorIfStuck(allowRecreate: false)
+                separatorItem?.length = collapsedSeparatorLength
+                updateStatusBarVisuals()
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                if isPopoverOpen {
+                    let refreshWork = DispatchWorkItem { [weak self] in
+                        self?.refreshZoneCounts()
+                    }
+                    collapseRefreshWorkItem = refreshWork
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: refreshWork)
                 }
-                scheduleAutoCollapseIfNeeded()
+            } else {
+                // Single unified expand path: sets lastUserExpandAt, runs cancellable recovery check,
+                // checkItemOrder(), refreshZoneCounts() (if popover open), auto-collapse timer, and single haptic.
+                expand(userInitiated: true)
             }
-            updateStatusBarVisuals()
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         }
     }
 
@@ -392,6 +459,7 @@ final class VeilController: ObservableObject {
 
     func collapse() {
         autoCollapseTimer?.invalidate()
+        appSwitchCollapseWorkItem?.cancel()
         hoverWorkItem?.cancel()
 
         // Guard against inverted divider order so favorite icons on the right are NEVER swallowed!
@@ -404,15 +472,19 @@ final class VeilController: ObservableObject {
             }
         }
 
+        cancelRecoveryWorkItems()
         isCollapsed = true
-        expandVerifyWorkItem?.cancel()
         separatorItem?.isVisible = true
         separatorItem?.length = collapsedSeparatorLength
         updateStatusBarVisuals()
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.refreshZoneCounts()
+        if isPopoverOpen {
+            let refreshWork = DispatchWorkItem { [weak self] in
+                self?.refreshZoneCounts()
+            }
+            collapseRefreshWorkItem = refreshWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: refreshWork)
         }
     }
 
@@ -420,7 +492,7 @@ final class VeilController: ObservableObject {
         autoCollapseTimer?.invalidate()
         appSwitchCollapseWorkItem?.cancel()
         hoverWorkItem?.cancel()
-        expandVerifyWorkItem?.cancel()
+        cancelRecoveryWorkItems()
 
         isCollapsed = false
         if userInitiated {
@@ -444,7 +516,9 @@ final class VeilController: ObservableObject {
             guard let self = self, !self.isCollapsed else { return }
             self.recoverSeparatorIfStuck(allowRecreate: false)
             self.checkItemOrder()
-            self.refreshZoneCounts()
+            if self.isPopoverOpen {
+                self.refreshZoneCounts()
+            }
             if userInitiated {
                 self.scheduleAutoCollapseIfNeeded()
             }
@@ -454,31 +528,50 @@ final class VeilController: ObservableObject {
     }
 
     /// Detects if macOS Control Center left `separatorItem` stuck wide or off-screen after expand,
-    /// and recovers via `isVisible` cycling (and full status-item recreation as a final fallback).
+    /// and recovers via `isVisible` cycling (and full status-item recreation only when genuinely stuck wide).
     private func recoverSeparatorIfStuck(allowRecreate: Bool) {
         guard !isCollapsed else { return }
-        let sFrame = separatorItem?.button?.window?.frame ?? .zero
-        let tFrame = toggleItem?.button?.window?.frame ?? .zero
-        let widthStuck = sFrame.width > 60.0 || sFrame.width <= 0.5
-        let farOffscreen = tFrame.width > 0 && abs(sFrame.maxX - tFrame.minX) > 400.0
-        guard widthStuck || farOffscreen else { return }
+        guard let toggleWindow = toggleItem?.button?.window,
+              let sepWindow = separatorItem?.button?.window else { return }
+        guard areOnSameScreen(sepWindow, toggleWindow) else { return }
+
+        let tFrame = toggleWindow.frame
+        let sFrame = sepWindow.frame
+        guard tFrame.width > 0 else { return }
+
+        let widthStuckWide = sFrame.width > 60.0
+        let widthZero = sFrame.width <= 0.5
+        let farOffscreen = abs(sFrame.maxX - tFrame.minX) > 400.0
 
         if !allowRecreate {
+            guard widthStuckWide || widthZero || farOffscreen else { return }
+            cancelRecoveryWorkItems()
+
             // Stage 1: Cycle isVisible so Control Center tears down and re-lays out the slot at 12pt
             separatorItem?.isVisible = false
             separatorItem?.length = expandedSeparatorLength
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+
+            let stage1 = DispatchWorkItem { [weak self] in
                 guard let self = self, !self.isCollapsed else { return }
                 self.separatorItem?.length = self.expandedSeparatorLength
                 self.separatorItem?.isVisible = true
                 self.updateStatusBarVisuals()
                 self.separatorItem?.button?.needsLayout = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
+
+                let stage2 = DispatchWorkItem { [weak self] in
                     self?.recoverSeparatorIfStuck(allowRecreate: true)
                 }
+                self.recoveryStage2WorkItem = stage2
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: stage2)
             }
+            recoveryStage1WorkItem = stage1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: stage1)
         } else {
-            // Stage 2: Recreate separatorItem preserving its autosaveName slot
+            // Stage 2: Destructive recreate ONLY when genuinely stuck wide (> 60pt); never trigger
+            // during fullscreen auto-hide or normal notch clipping when sFrame.width <= 60.0.
+            guard widthStuckWide else { return }
+            cancelRecoveryWorkItems()
+
             if let old = separatorItem {
                 NSStatusBar.system.removeStatusItem(old)
             }
@@ -487,10 +580,16 @@ final class VeilController: ObservableObject {
             separatorItem = fresh
             updateStatusBarVisuals()
             onSeparatorRecreated?(fresh)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                self?.checkItemOrder()
-                self?.refreshZoneCounts()
+
+            let postRecreate = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                self.checkItemOrder()
+                if self.isPopoverOpen {
+                    self.refreshZoneCounts()
+                }
             }
+            recoveryPostRecreateWorkItem = postRecreate
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: postRecreate)
         }
     }
 
@@ -512,8 +611,8 @@ final class VeilController: ObservableObject {
     private func scheduleAutoCollapseIfNeeded() {
         autoCollapseTimer?.invalidate()
         guard autoCollapse != .off else { return }
-        // Don't auto-collapse when external display auto-expand is active and an external display is connected
-        if expandOnExternalDisplay && isExternalDisplayConnected {
+        // Don't auto-collapse when external display auto-expand is active on a docked MacBook/iMac
+        if shouldPauseAutoHideForExternalDisplay {
             return
         }
 
@@ -542,15 +641,23 @@ final class VeilController: ObservableObject {
         return false
     }
 
+    private func scheduleDisplayReconcile() {
+        reconcileWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.evaluateDisplayAwareState(force: false)
+        }
+        reconcileWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
     private func observeScreenAndWakeChanges() {
+        // Coalesce screen-change, display-wake, and system-wake bursts into a single debounced reconcile
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                self?.evaluateDisplayAwareState(force: false)
-            }
+            self?.scheduleDisplayReconcile()
         }
 
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -558,9 +665,7 @@ final class VeilController: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                self?.evaluateDisplayAwareState(force: false)
-            }
+            self?.scheduleDisplayReconcile()
         }
 
         systemWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -568,9 +673,7 @@ final class VeilController: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                self?.evaluateDisplayAwareState(force: false)
-            }
+            self?.scheduleDisplayReconcile()
         }
 
         // Zero-permission auto-collapse when switching back to a work window!
@@ -584,7 +687,7 @@ final class VeilController: ObservableObject {
                   !self.isCollapsed,
                   !self.isPresentationMode,
                   !self.isPopoverOpen else { return }
-            if self.expandOnExternalDisplay && self.isExternalDisplayConnected { return }
+            if self.shouldPauseAutoHideForExternalDisplay { return }
             // Ignore activations happening within 0.8s of clicking expand (e.g. clicking a hidden app's menu icon)
             if Date().timeIntervalSince(self.lastUserExpandAt) < 0.8 { return }
             if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
@@ -606,58 +709,123 @@ final class VeilController: ObservableObject {
     }
 
     private func refreshDisplayPresence() {
-        // Detect if any non-built-in display (external monitor) is attached
+        var hasBuiltIn = false
         var hasExternal = false
         for screen in NSScreen.screens {
             if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
                 let id = CGDirectDisplayID(num.uint32Value)
-                if CGDisplayIsBuiltin(id) == 0 {
+                if CGDisplayIsBuiltin(id) != 0 {
+                    hasBuiltIn = true
+                } else {
                     hasExternal = true
-                    break
                 }
             }
         }
+        hasBuiltInDisplay = hasBuiltIn
         isExternalDisplayConnected = hasExternal
     }
 
+    private func nudgeCollapsedSeparatorWidth() {
+        guard isCollapsed else { return }
+        let target = collapsedSeparatorLength
+        separatorItem?.isVisible = true
+        // Use a distinct wide length first so AppKit/Control Center won't short-circuit an identical assignment
+        separatorItem?.length = max(1800, target - 1)
+        let restore = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isCollapsed else { return }
+            self.separatorItem?.isVisible = true
+            self.separatorItem?.length = self.collapsedSeparatorLength
+            self.updateStatusBarVisuals()
+        }
+        wakeCollapsedVerifyWorkItem = restore
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: restore)
+    }
+
     private func evaluateDisplayAwareState(force: Bool) {
-        let prevExternal = isExternalDisplayConnected
+        let prevDocked = isDockedOnExternalDisplay
         refreshDisplayPresence()
+        let nowDocked = isDockedOnExternalDisplay
+
+        if !isPresentationMode {
+            if expandOnExternalDisplay {
+                if nowDocked && (force || !prevDocked) {
+                    expand(userInitiated: false)
+                    return
+                } else if !nowDocked && prevDocked {
+                    if defaults.bool(forKey: kHasSeenOnboarding) {
+                        collapse()
+                        return
+                    }
+                }
+            } else if !isCollapsed && !isPopoverOpen {
+                scheduleAutoCollapseIfNeeded()
+            }
+        }
 
         // Always reconcile separator length for the current screen geometry after wake / unplug,
-        // even when expandOnExternalDisplay is disabled!
+        // even when expandOnExternalDisplay is disabled or state did not transition.
         if isCollapsed {
+            cancelRecoveryWorkItems()
             separatorItem?.isVisible = true
-            separatorItem?.length = collapsedSeparatorLength
+            let currentWidth = separatorItem?.button?.window?.frame.width ?? 0
+            if currentWidth > 0 && currentWidth < 200.0 {
+                nudgeCollapsedSeparatorWidth()
+            } else {
+                separatorItem?.length = collapsedSeparatorLength
+                let verify = DispatchWorkItem { [weak self] in
+                    guard let self = self, self.isCollapsed else { return }
+                    let width = self.separatorItem?.button?.window?.frame.width ?? 0
+                    if width > 0 && width < 200.0 {
+                        self.nudgeCollapsedSeparatorWidth()
+                    }
+                }
+                wakeCollapsedVerifyWorkItem = verify
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: verify)
+            }
         } else {
+            separatorItem?.isVisible = true
             separatorItem?.length = expandedSeparatorLength
             recoverSeparatorIfStuck(allowRecreate: false)
         }
         updateStatusBarVisuals()
-        refreshZoneCounts()
-
-        guard !isPresentationMode else { return }
-        guard expandOnExternalDisplay else { return }
-        if isExternalDisplayConnected && (force || !prevExternal) {
-            expand(userInitiated: false)
-        } else if !isExternalDisplayConnected && (force || prevExternal) {
-            if defaults.bool(forKey: kHasSeenOnboarding) {
-                collapse()
-            }
+        if isPopoverOpen {
+            refreshZoneCounts()
         }
     }
 
     /// Reads menu bar slot positions (zero permissions via CGWindowListCopyWindowInfo)
     /// to show a helpful live count of icons in the hidden vs always-visible zones.
+    /// Only runs while the popover is open to avoid unnecessary window-list queries.
     func refreshZoneCounts() {
-        guard let toggleFrame = toggleItem?.button?.window?.frame, toggleFrame.width > 0 else { return }
-        let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
-        let toggleMinX = toggleFrame.minX
-        let toggleMaxX = toggleFrame.maxX
-        let sepMinX = separatorItem?.button?.window?.frame.minX ?? (toggleMinX - 20)
+        guard isPopoverOpen else { return }
+        guard let toggleWindow = toggleItem?.button?.window,
+              toggleWindow.frame.width > 0,
+              let screen = toggleWindow.screen ?? NSScreen.main,
+              let screenNum = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return
+        }
 
+        let displayID = CGDirectDisplayID(screenNum.uint32Value)
+        let displayBounds = CGDisplayBounds(displayID)
+        let screenMinY = Double(displayBounds.minY)
+        let screenMaxX = Double(displayBounds.maxX)
+
+        let toggleFrame = toggleWindow.frame
+        let toggleMidX = Double(toggleFrame.midX)
+
+        let sepFrameOnSameScreen: NSRect? = {
+            guard let sepWindow = separatorItem?.button?.window,
+                  sepWindow.frame.width > 0,
+                  areOnSameScreen(sepWindow, toggleWindow) else {
+                return nil
+            }
+            return sepWindow.frame
+        }()
+
+        let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
         var leftCount = 0
         var rightCount = 0
+
         for w in list {
             let layer = w[kCGWindowLayer as String] as? Int ?? 0
             guard layer == 25 else { continue }
@@ -665,16 +833,28 @@ final class VeilController: ObservableObject {
                   let y = (b["Y"] as? NSNumber)?.doubleValue,
                   let x = (b["X"] as? NSNumber)?.doubleValue,
                   let width = (b["Width"] as? NSNumber)?.doubleValue,
-                  y >= 0 && y <= 4,
+                  abs(y - screenMinY) <= 4.0,
                   width >= 14 && width <= 220 else { continue }
 
-            // Skip our own toggle & separator slots
-            if abs(x - Double(toggleMinX)) < 4.0 { continue }
-            if abs(x - Double(sepMinX)) < 4.0 { continue }
+            let wMinX = x
+            let wMaxX = x + width
+            let wMidX = x + width * 0.5
 
-            if x >= Double(toggleMaxX) - 2.0 {
-                rightCount += 1
-            } else if x < Double(toggleMinX) - 2.0 {
+            // Frame-overlap checks cleanly skip Veil's own toggleItem & separatorItem even when
+            // macOS 26 Tahoe Control Center adds 16pt horizontal slot padding (8pt each side).
+            if wMaxX > Double(toggleFrame.minX) + 2.0 && wMinX < Double(toggleFrame.maxX) - 2.0 {
+                continue
+            }
+            if let sFrame = sepFrameOnSameScreen,
+               wMaxX > Double(sFrame.minX) + 2.0 && wMinX < Double(sFrame.maxX) - 2.0 {
+                continue
+            }
+
+            if wMidX > toggleMidX {
+                if wMinX <= screenMaxX + 4.0 {
+                    rightCount += 1
+                }
+            } else {
                 leftCount += 1
             }
         }
@@ -682,19 +862,55 @@ final class VeilController: ObservableObject {
         visibleZoneCount = rightCount
     }
 
-    func toggleLaunchAtLogin(_ enable: Bool) {
+    private var preferredLaunchExecutablePath: String? {
+        if FileManager.default.isExecutableFile(atPath: Self.canonicalAppExecutablePath) {
+            return Self.canonicalAppExecutablePath
+        }
+        return Bundle.main.executablePath
+    }
+
+    @discardableResult
+    private func writeLaunchAgentPlist(executablePath: String) -> Bool {
         let dir = launchAgentURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "Label": launchAgentLabel,
+            "ProgramArguments": [executablePath],
+            "RunAtLoad": true,
+            "KeepAlive": false
+        ]
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) else {
+            return false
+        }
+        do {
+            try data.write(to: launchAgentURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func healLaunchAgentIfNeeded() {
+        guard FileManager.default.fileExists(atPath: launchAgentURL.path),
+              let preferredPath = preferredLaunchExecutablePath else {
+            return
+        }
+        guard let data = try? Data(contentsOf: launchAgentURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+            writeLaunchAgentPlist(executablePath: preferredPath)
+            return
+        }
+        let currentPath = (plist["ProgramArguments"] as? [String])?.first ?? ""
+        let currentExists = !currentPath.isEmpty && FileManager.default.isExecutableFile(atPath: currentPath)
+        if currentPath != preferredPath && (!currentExists || preferredPath == Self.canonicalAppExecutablePath) {
+            writeLaunchAgentPlist(executablePath: preferredPath)
+        }
+    }
+
+    func toggleLaunchAtLogin(_ enable: Bool) {
         if enable {
-            guard let execPath = Bundle.main.executablePath else { return }
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let plist: [String: Any] = [
-                "Label": launchAgentLabel,
-                "ProgramArguments": [execPath],
-                "RunAtLoad": true,
-                "KeepAlive": false
-            ]
-            if let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
-                try? data.write(to: launchAgentURL)
+            guard let execPath = preferredLaunchExecutablePath else { return }
+            if writeLaunchAgentPlist(executablePath: execPath) {
                 launchAtLogin = true
             }
         } else {
@@ -705,8 +921,16 @@ final class VeilController: ObservableObject {
 
     func cleanup() {
         autoCollapseTimer?.invalidate()
+        autoCollapseTimer = nil
         appSwitchCollapseWorkItem?.cancel()
+        appSwitchCollapseWorkItem = nil
         hoverWorkItem?.cancel()
+        hoverWorkItem = nil
+        startupWorkItem?.cancel()
+        startupWorkItem = nil
+        reconcileWorkItem?.cancel()
+        reconcileWorkItem = nil
+        cancelRecoveryWorkItems()
         if let obs = screenObserver {
             NotificationCenter.default.removeObserver(obs)
             screenObserver = nil
@@ -719,7 +943,6 @@ final class VeilController: ObservableObject {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             systemWakeObserver = nil
         }
-        expandVerifyWorkItem?.cancel()
         if let obs = appActivateObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             appActivateObserver = nil

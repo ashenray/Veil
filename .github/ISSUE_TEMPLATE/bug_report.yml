@@ -6,7 +6,7 @@ body:
     id: macos_version
     attributes:
       label: macOS & Veil Version / 系统与 Veil 版本
-      placeholder: "e.g. macOS 26.6.2 (MacBook Pro 14\") · Veil v1.0.0"
+      placeholder: "e.g. macOS 26.6.2 (MacBook Pro 14\") · Veil v1.0.2"
     validations:
       required: true
 

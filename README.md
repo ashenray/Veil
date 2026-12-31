@@ -87,7 +87,7 @@ Requires Xcode Command Line Tools (`xcode-select --install`):
 
 ## Sister Project / 同系列作品
 
-- [**Vesper**](https://github.com/ashenray/Vesper) — Native, lightweight display controller for macOS & Windows (hardware DDC/CI, multi-monitor sync, dynamic HiDPI, Sunset auto-dim).
+- [**Vesper**](https://github.com/ashenray/Vesper) — Native, lightweight display controller for macOS & Windows (zero-permission ambient light adaptation, hardware DDC/CI, multi-monitor sync, dynamic HiDPI, Sunset auto-dim).
 
 ---
 

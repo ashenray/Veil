@@ -35,7 +35,7 @@
 "setting.hover" = "Hover Icon to Expand";
 "setting.external" = "Auto-Expand on External Display";
 "display.external.on" = "External display detected";
-"display.builtin.only" = "Built-in notched display only";
+"display.builtin.only" = "Built-in display only";
 "setting.launch" = "Launch Veil at Login";
 "update.label" = "Updates";
 "update.check" = "Check";
